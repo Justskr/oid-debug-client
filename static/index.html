@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>OI Debug · 本地工作台</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/katex.min.css">
+  <link rel="stylesheet" href="/static/css/hljs.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/markdown-it.min.js" defer></script>
+  <script src="/static/vendor/markdown-it-texmath.min.js" defer></script>
+  <script src="/static/vendor/hljs.min.js" defer></script>
+  <script src="/static/vendor/katex.min.js" defer></script>
+  <script src="/static/app.js" type="module"></script>
+</head>
+<body>
+  <div class="layout" id="layout">
+    <button type="button" id="sidebar-scrim" class="scrim" aria-label="关闭历史侧栏" tabindex="-1" hidden></button>
+    <aside class="sidebar" id="sidebar" aria-label="工作台侧栏">
+      <div class="brand">
+        <img src="/static/mark.svg" alt="" width="38" height="38">
+        <div><strong>OI Debug</strong><span>本地对话工作台</span></div>
+        <button type="button" id="sidebar-close" class="icon mobile" aria-label="关闭侧栏" title="关闭侧栏">×</button>
+      </div>
+      <button type="button" id="new-chat" class="button primary new-chat"><span aria-hidden="true">＋</span> 新建对话</button>
+      <label class="search-box"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="搜索标题或分组" aria-label="搜索标题或分组" maxlength="100"></label>
+      <div class="list-head"><span>历史对话 <span id="history-count" class="count"></span></span><button type="button" id="refresh" class="icon" aria-label="刷新会话和额度" title="刷新会话和额度">⟳</button></div>
+      <nav id="conversations" class="history" aria-label="历史对话列表"></nav>
+      <div class="side-footer">
+        <div id="quota" class="quota"><span class="muted">正在读取本地状态…</span></div>
+        <button type="button" id="open-settings" class="button" aria-haspopup="dialog">设置</button>
+      </div>
+    </aside>
+    <main class="workspace" id="workspace">
+      <header class="toolbar">
+        <button type="button" id="sidebar-toggle" class="icon mobile" aria-expanded="false" aria-controls="sidebar" aria-label="打开历史侧栏" title="打开历史侧栏">☰</button>
+        <div class="chat-heading"><h1 id="chat-title">新对话</h1><span id="chat-meta">本地工作台</span></div>
+        <span id="mode-indicator" class="pill" hidden>离线演示</span>
+        <label class="model"><span>模型</span><select id="model" aria-label="当前模型" disabled><option>加载中…</option></select></label>
+        <button type="button" id="export" class="button" title="导出当前对话为 Markdown" disabled>导出<span class="wide-label"> Markdown</span></button>
+      </header>
+      <section class="transcript" id="transcript" aria-label="聊天记录" tabindex="0">
+        <div class="messages" id="messages"></div>
+      </section>
+      <div class="composer">
+        <div class="composer-inner">
+          <button type="button" class="button latest" id="jump" hidden>↓ 回到底部</button>
+          <p id="status" class="status" role="status" aria-live="polite">正在启动本地工作台…</p>
+          <form class="compose-form" id="composer-form">
+            <label class="sr-only" for="prompt">输入消息</label>
+            <textarea id="prompt" rows="2" maxlength="100000" placeholder="输入问题或粘贴代码…" aria-describedby="compose-help"></textarea>
+            <div class="compose-bottom">
+              <span id="compose-help" class="muted">Enter 发送 · Shift + Enter 换行</span>
+              <div class="compose-actions">
+                <button type="button" id="stop" class="button danger" hidden>停止生成</button>
+                <button type="submit" id="send" class="button primary" disabled>发送 <span aria-hidden="true">↗</span></button>
+              </div>
+            </div>
+          </form>
+          <noscript>此客户端需要启用 JavaScript。</noscript>
+        </div>
+      </div>
+    </main>
+  </div>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="dialog-head"><h2 id="settings-title">工作台设置</h2><button type="button" id="settings-close" class="icon" aria-label="关闭设置">×</button></div>
+    <div class="dialog-content">
+      <label class="setting-row">外观 <select id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+      <div class="setting-row"><div><strong>保存草稿</strong><p class="hint">启用后，未发送内容按对话保存在当前浏览器。关闭会同时清除已保存草稿。</p></div><input type="checkbox" id="drafts" aria-label="保存草稿"></div>
+      <form id="login-form" autocomplete="off">
+        <h3>上游会话</h3>
+        <p id="login-info" class="hint"></p>
+        <p class="hint">如原站允许复用会话，请先在<a href="https://oi-debug.mywwzh.top/chat" target="_blank" rel="noopener noreferrer">原站</a>正常登录，仅配置用于常规鉴权的 Cookie；客户端不代替原站完成访问验证。</p>
+        <label class="sr-only" for="cookie">会话 Cookie</label>
+        <input type="password" class="cookie" id="cookie" maxlength="16384" spellcheck="false" autocomplete="off" placeholder="粘贴常规会话 Cookie">
+        <div class="dialog-actions">
+          <button type="button" id="disconnect" class="button danger">清除本机会话</button>
+          <button type="submit" id="login-save" class="button primary">验证并保存</button>
+        </div>
+      </form>
+      <p id="settings-status" class="status" role="status"></p>
+      <small class="muted" id="version"></small>
+    </div>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <div class="dialog-head"><h2 id="confirm-title">确认操作</h2></div>
+    <form class="dialog-content" method="dialog">
+      <p id="confirm-text"></p>
+      <div class="dialog-actions"><button type="submit" value="cancel" class="button" autofocus>取消</button><button type="submit" value="yes" class="button danger">确认</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

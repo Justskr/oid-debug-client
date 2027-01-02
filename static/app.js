@@ -1,4 +1,4 @@
-import { api, id, stream, RequestError } from './js/api.mjs';
+import { api, apiRaw, id, stream, RequestError } from './js/api.mjs';
 import { Preferences } from './js/preferences.mjs';
 import { Transcript, button, el, imageURLs, metric, normalizeMessage, string } from './js/render.mjs';
 
@@ -9,11 +9,14 @@ const ui = Object.fromEntries([
   'prompt', 'compose-help', 'composer-form', 'status', 'send', 'stop', 'transcript', 'messages', 'jump', 'export',
   'settings', 'open-settings', 'settings-close', 'theme', 'drafts', 'login-form', 'login-info', 'cookie',
   'login-save', 'disconnect', 'settings-status', 'version', 'confirm', 'confirm-text',
+  'attachment-preview', 'file-input', 'attach',
 ].map(key => [key, $(key)]));
 const state = { ready: false, configured: false, demo: false, models: [], model: '', defaultModel: '',
   conversations: [], listError: '', current: null, messages: [], loading: null, job: null,
   deleting: new Set(), savingSettings: false, savingModel: false, account: 0, warning: '',
   count: null, limit: null, listSeq: 0, quotaSeq: 0 };
+const pending = [];
+const MAX_ATTACHMENTS = 10;
 let prefs = new Preferences(false);
 let draftTimer;
 let setupFocus;
@@ -23,6 +26,9 @@ const lock = () => !!(state.job || state.savingSettings || state.savingModel || 
 const readyToSend = () => state.ready && state.configured && !lock() && !state.loading
   && !state.deleting.has(state.current?.id) && !!state.model && (state.current || !state.messages.length);
 const draftKey = () => state.current?.id || 'new';
+const pendingReady = () => pending.length > 0 && pending.every(a => a.status === 'done');
+const pendingBusy = () => pending.some(a => a.status === 'hashing' || a.status === 'uploading');
+const pendingError = () => pending.some(a => a.status === 'error');
 
 function status(message, type = '', target = ui.status) {
   target.textContent = message;
@@ -49,6 +55,203 @@ function restoreDraft() {
   resizeInput();
 }
 
+// —— 附件：粘贴 / 拖拽 / 选择图片，分片上传后随消息发送 ——
+
+function randomHex(length) {
+  const bytes = new Uint8Array(length / 2);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function fileFingerprint(file) {
+  // 非安全上下文没有 SubtleCrypto；降级为随机指纹，仅放弃秒传，分片上传照常。
+  if (!globalThis.crypto?.subtle || !globalThis.isSecureContext) return randomHex(64);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function formatSize(size) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function updatePendingCard(item) {
+  if (!item.node) return;
+  item.node.dataset.state = item.status;
+  if (item.status === 'hashing') item.stateNode.textContent = '正在校验文件…';
+  else if (item.status === 'uploading') item.stateNode.textContent = `${formatSize(item.size)} · 上传 ${Math.round(item.progress * 100)}%`;
+  else if (item.status === 'done') item.stateNode.textContent = item.instant ? `${formatSize(item.size)} · 秒传完成` : `${formatSize(item.size)} · 上传完成`;
+  else item.stateNode.textContent = `${formatSize(item.size)} · ${item.error || '上传失败'}，点击重试`;
+}
+
+function pendingCard(item) {
+  const node = el('div', 'attachment-card');
+  node.dataset.state = item.status;
+  const thumb = el('span', 'attachment-thumb');
+  const img = el('img');
+  img.src = item.previewUrl;
+  img.alt = item.name;
+  thumb.append(img);
+  const body = el('span', 'attachment-card-body');
+  body.append(el('span', 'attachment-card-name', item.name), el('span', 'attachment-card-state'));
+  const remove = button('×', () => removePending(item), 'attachment-remove');
+  remove.setAttribute('aria-label', `移除 ${item.name}`);
+  node.append(thumb, body, remove);
+  item.node = node;
+  item.stateNode = body.querySelector('.attachment-card-state');
+  updatePendingCard(item);
+  node.addEventListener('click', () => { if (item.status === 'error') continueUpload(item); });
+  return node;
+}
+
+function finishPending(item) {
+  item.progress = 1;
+  if (item.previewUrl) { URL.revokeObjectURL(item.previewUrl); item.previewUrl = ''; }
+  updatePendingCard(item);
+}
+
+function addAttachments(files) {
+  if (state.demo) { status('离线演示不支持附件。', 'error'); return; }
+  const incoming = [...files].filter(f => f && f.type && f.type.startsWith('image/'));
+  if (!incoming.length) return;
+  const room = MAX_ATTACHMENTS - pending.length;
+  if (room <= 0) { status(`每条消息最多 ${MAX_ATTACHMENTS} 个附件。`, 'error'); return; }
+  for (const file of incoming.slice(0, room)) {
+    if (!file.size) { status(`${file.name || '未命名图片'} 是空文件。`, 'error'); continue; }
+    if (file.size > 20 * 1024 * 1024) { status(`${file.name || '未命名图片'} 超过 20 MB 限制。`, 'error'); continue; }
+    const item = {
+      key: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      file, name: file.name || '粘贴的图片', size: file.size, kind: 'image',
+      status: 'hashing', progress: 0, error: '', instant: false, attachment: null,
+      uploadInfo: null, cancelled: false, previewUrl: URL.createObjectURL(file),
+    };
+    pending.push(item);
+    ui['attachment-preview'].append(pendingCard(item));
+    ui['attachment-preview'].hidden = false;
+    continueUpload(item);
+  }
+  syncControls();
+}
+
+function clearPending() {
+  for (const item of pending) {
+    item.cancelled = true;
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }
+  pending.length = 0;
+  ui['attachment-preview'].replaceChildren();
+  ui['attachment-preview'].hidden = true;
+}
+
+async function removePending(item) {
+  item.cancelled = true;
+  pending.splice(pending.indexOf(item), 1);
+  if (item.previewUrl) { URL.revokeObjectURL(item.previewUrl); item.previewUrl = ''; }
+  if (item.uploadInfo && item.status !== 'done') {
+    apiRaw(`/api/attachments/uploads/${item.uploadInfo.uploadId}`, { method: 'DELETE' }).catch(() => {});
+  }
+  item.node?.remove();
+  if (!pending.length) ui['attachment-preview'].hidden = true;
+  syncControls();
+}
+
+const chunkLength = (item, index) => {
+  const info = item.uploadInfo;
+  return index < info.totalChunks - 1 ? info.chunkSize : item.size - info.chunkSize * (info.totalChunks - 1);
+};
+
+async function uploadChunk(item, index) {
+  const info = item.uploadInfo;
+  const start = index * info.chunkSize;
+  const end = Math.min(item.size, start + info.chunkSize);
+  const blob = item.file.slice(start, end);
+  await apiRaw(`/api/attachments/uploads/${info.uploadId}/chunks/${index}`, {
+    method: 'PUT', body: blob, contentType: item.file.type || 'application/octet-stream',
+  });
+  if (item.cancelled) return;
+  info.received.add(index);
+  item.progress = info.received.size / info.totalChunks;
+  updatePendingCard(item);
+}
+
+async function uploadMissingChunks(item) {
+  const info = item.uploadInfo;
+  const missing = [];
+  for (let i = 0; i < info.totalChunks; i += 1) if (!info.received.has(i)) missing.push(i);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < missing.length) {
+      if (item.cancelled) return;
+      const index = missing[cursor];
+      cursor += 1;
+      await uploadChunk(item, index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, missing.length) }, worker));
+}
+
+async function completeUpload(item) {
+  const info = item.uploadInfo;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const data = await apiRaw(`/api/attachments/uploads/${info.uploadId}/complete`, { method: 'POST' });
+    if (data.attachment) {
+      item.attachment = data.attachment;
+      item.status = 'done';
+      finishPending(item);
+      return;
+    }
+    if (Array.isArray(data.missing) && data.missing.length) {
+      data.missing.forEach(index => info.received.delete(index));
+      await uploadMissingChunks(item);
+      continue;
+    }
+    throw new RequestError(typeof data.msg === 'string' && data.msg ? data.msg : '上传合并失败');
+  }
+  throw new RequestError('上传合并失败，请重试');
+}
+
+async function continueUpload(item) {
+  if (item.cancelled) return;
+  try {
+    if (!item.uploadInfo) {
+      item.status = 'hashing';
+      item.error = '';
+      updatePendingCard(item);
+      const sha256 = await fileFingerprint(item.file);
+      if (item.cancelled) return;
+      const data = await api('/api/attachments/init', {
+        method: 'POST', body: { name: item.name, size: item.size, sha256 },
+      });
+      if (item.cancelled) return;
+      if (data.instant) {
+        item.attachment = data.attachment;
+        item.instant = true;
+        item.status = 'done';
+        finishPending(item);
+        return;
+      }
+      item.uploadInfo = {
+        uploadId: data.upload_id, chunkSize: data.chunk_size, totalChunks: data.total_chunks,
+        received: new Set(data.received || []),
+      };
+    }
+    item.status = 'uploading';
+    item.error = '';
+    updatePendingCard(item);
+    await uploadMissingChunks(item);
+    if (item.cancelled) return;
+    await completeUpload(item);
+  } catch (error) {
+    if (item.cancelled) return;
+    item.status = 'error';
+    item.error = error instanceof RequestError ? error.message : '上传中断，请重试';
+    updatePendingCard(item);
+    status(`${item.name}：${item.error}`, 'error');
+  }
+  syncControls();
+}
+
 const transcript = new Transcript({ container: ui.messages, scroller: ui.transcript, jump: ui.jump,
   copy: copyText, regenerate: message => submit(message) });
 
@@ -62,7 +265,8 @@ function syncControls() {
   const active = state.job;
   ui.send.hidden = !!active?.id;
   ui.send.textContent = active ? '提交中…' : '发送 ↗';
-  ui.send.disabled = !readyToSend() || !ui.prompt.value.trim();
+  ui.send.disabled = !readyToSend() || pendingBusy() || pendingError()
+    || (!ui.prompt.value.trim() && !pendingReady());
   ui.stop.hidden = !active?.id;
   ui.stop.disabled = !!active?.cancelling;
   ui.stop.textContent = active?.cancelling ? '正在停止…' : '停止生成';
@@ -238,6 +442,7 @@ function switchView(current = null, messages = [], count = null, limit = null) {
   state.messages = messages;
   state.count = count;
   state.limit = limit;
+  clearPending();
   restoreDraft();
   updateHeading();
   renderHistory();
@@ -403,7 +608,22 @@ function handleEvent(job, event) {
 async function submit(previous) {
   if (!readyToSend() || (previous && previous !== eligibleMessage())) return;
   const text = ui.prompt.value;
-  if (!previous && !text.trim()) return;
+  if (previous) {
+    if (!text.trim()) return;
+  } else if (pendingBusy()) {
+    status('附件还在上传中，请稍候。', 'error');
+    return;
+  } else if (pendingError()) {
+    status('有附件上传失败，请移除失败项后重试。', 'error');
+    return;
+  } else if (!text.trim() && !pendingReady()) {
+    return;
+  }
+  const sentAttachments = pending.filter(a => a.status === 'done').map(a => ({
+    id: a.attachment.id, name: a.name, kind: 'image',
+    mime: a.file.type || '', url: `/api/attachments/${a.attachment.id}`,
+  }));
+  const attachmentIds = sentAttachments.map(a => a.id);
   const job = { controller: new AbortController(), id: null, message: null, origin: state.current?.id,
     cancelling: false, paint: null, streamEnded: '' };
   state.job = job; // 必须在首次 await 之前加锁，避免重复提交与切换串线。
@@ -412,19 +632,20 @@ async function submit(previous) {
   renderHistory();
   try {
     const body = previous ? { regenerate_message_id: previous.id, model_id: state.model }
-      : { content: text, conversation_id: job.origin ?? null, model_id: state.model, attachment_ids: [] };
+      : { content: text, conversation_id: job.origin ?? null, model_id: state.model, attachment_ids: attachmentIds };
     const data = await api('/api/send', { method: 'POST', body });
     if (state.job !== job) return;
     job.id = id(data.message_id);
     if (!job.id) throw new RequestError('上游未返回有效的消息编号。请先刷新历史确认是否已发送，不要直接重发。');
     if (!previous) {
-      const user = { role: 'user', content: text };
+      const user = { role: 'user', content: text, attachments: sentAttachments };
       state.messages.push(user);
       transcript.append(user);
       const draft = ui.prompt.value === text ? '' : ui.prompt.value;
       ui.prompt.value = draft;
       saveDraft(draft);
       resizeInput();
+      clearPending();
       if (state.count != null) state.count += 2;
     }
     attachConversation(data.conversation_id, job);
@@ -495,7 +716,10 @@ function exportChat() {
   if (!state.messages.length || state.job) return;
   const title = (state.current?.title || '新对话').replace(/[\r\n]/g, ' ');
   const text = `# ${title}\n\n` + state.messages.map(m => {
-    const links = (m.images || []).map((url, i) => `[图片 ${i + 1}](<${url}>)`).join('\n');
+    const links = [
+      ...(m.images || []).map((url, i) => `[图片 ${i + 1}](<${url}>)`),
+      ...(m.attachments || []).map(a => `[${a.name}](<${a.url}>)`),
+    ].join('\n');
     return `## ${m.role === 'user' ? '你' : '助手'}\n\n${m.content}${links ? `\n\n${links}` : ''}`;
   }).join('\n\n---\n\n') + '\n';
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
@@ -572,6 +796,22 @@ ui['composer-form'].addEventListener('submit', e => { e.preventDefault(); submit
 ui.prompt.addEventListener('input', inputChanged);
 ui.prompt.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
+});
+ui.prompt.addEventListener('paste', e => {
+  const items = [...(e.clipboardData?.items || [])];
+  const files = items.map(item => item.kind.startsWith('image/') ? item.getAsFile() : null).filter(Boolean);
+  if (!files.length) files.push(...[...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/')));
+  if (files.length) { e.preventDefault(); addAttachments(files); }
+});
+ui['composer-form'].addEventListener('dragover', e => e.preventDefault());
+ui['composer-form'].addEventListener('drop', e => {
+  e.preventDefault();
+  addAttachments(e.dataTransfer?.files || []);
+});
+ui['attach'].addEventListener('click', () => ui['file-input'].click());
+ui['file-input'].addEventListener('change', e => {
+  addAttachments(e.target.files || []);
+  e.target.value = '';
 });
 ui.stop.addEventListener('click', stopGeneration);
 ui.refresh.addEventListener('click', refresh);

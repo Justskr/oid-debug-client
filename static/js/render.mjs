@@ -37,6 +37,45 @@ export function imageURLs(raw) {
   return [...set];
 }
 
+const ATTACHMENT_KINDS = ['image', 'archive', 'document'];
+
+// 历史消息附件：统一走本地后端代理，避免 CSP 拦截跨域图片。
+export function normalizeAttachments(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 16)) {
+    const aid = id(item?.id);
+    if (!aid) continue;
+    const kind = ATTACHMENT_KINDS.includes(item.kind) ? item.kind : 'document';
+    out.push({
+      id: aid, name: string(item.name) || '附件', kind,
+      mime: string(item.mime_type || item.mime), size: metric(item.size_bytes),
+      url: `/api/attachments/${aid}`,
+    });
+  }
+  return out;
+}
+
+function attachmentNode(item) {
+  if (item.kind === 'image') {
+    const link = el('a', 'attachment-image');
+    link.href = item.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const img = el('img');
+    img.src = item.url;
+    img.alt = item.name;
+    link.append(img);
+    return link;
+  }
+  const link = el('a', 'attachment-file');
+  link.href = item.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.append(el('span', '', '📎'), el('span', 'attachment-file-name', item.name));
+  return link;
+}
+
 const TOOL_CALL_RE = /^\[\[TOOL_CALL\]\]([\s\S]*)$/;
 const TOOL_RESULT_RE = /^\[\[TOOL_RESULT\]\]([\s\S]*)$/;
 const PROCESS_TEXT_RE = /^\[\[PROCESS_TEXT\]\]([\s\S]*)$/;
@@ -125,6 +164,7 @@ export function normalizeMessage(raw) {
     reasoning: string(raw.reasoning), model: string(raw.model_display_name),
     status: ['error', 'stopped', 'streaming', 'failed', 'cancelled', 'canceled'].includes(raw.status) ? raw.status : 'complete',
     tps: metric(raw.tps), elapsed: metric(raw.elapsed_seconds), images: imageURLs(raw.images),
+    attachments: normalizeAttachments(raw.attachments),
   };
 }
 
@@ -304,6 +344,8 @@ export class Transcript {
     const reasonBody = el('div', 'reasoning-list');
     reason.append(reasonSummary, reasonBody);
     const body = el('div', m.role === 'user' ? 'message-body' : 'markdown');
+    const attachments = el('div', 'message-attachments');
+    attachments.hidden = true;
     const images = el('div', 'image-links');
     images.hidden = true;
     const actions = el('div', 'message-actions');
@@ -311,8 +353,8 @@ export class Transcript {
     const regen = button('重新生成', () => this.regenerate(m));
     regen.hidden = true;
     actions.append(copy, regen);
-    article.append(meta, reason, body, images, actions);
-    this.views.set(m, { article, info, body, reason, reasonSummary, reasonBody, images, copy, regen });
+    article.append(meta, reason, body, attachments, images, actions);
+    this.views.set(m, { article, info, body, attachments, reason, reasonSummary, reasonBody, images, copy, regen });
     this.update(m);
     return article;
   }
@@ -334,6 +376,12 @@ export class Transcript {
       if (m.role === 'user') v.body.textContent = m.content;
       else if (m.content) renderContent(v.body, m.content, this.copy);
       else v.body.replaceChildren(el('div', 'placeholder', m.status === 'streaming' ? '等待回复…' : '没有收到正文。'));
+    }
+    if (m.attachments !== v.lastAttachments) {
+      v.lastAttachments = m.attachments;
+      const list = m.attachments || [];
+      v.attachments.replaceChildren(...list.map(attachmentNode));
+      v.attachments.hidden = !list.length;
     }
     if (m.images !== v.lastImages) {
       v.lastImages = m.images;

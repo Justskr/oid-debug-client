@@ -143,6 +143,27 @@ select { max-width: 100%; border: 1px solid var(--line); border-radius: 7px; bac
 .markdown th, .markdown td { border: 1px solid var(--line); padding: 5px 10px; }
 .markdown th { background: var(--soft); }
 .image-links { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; font-size: .82rem; }
+
+/* 消息内的历史附件 */
+.message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; justify-content: flex-end; max-width: min(88%, 64ch); }
+.attachment-image { display: block; width: 104px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--soft); }
+.attachment-image img { display: block; width: 100%; height: auto; max-height: 150px; object-fit: cover; }
+.attachment-file { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; font-size: .8rem; }
+.attachment-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+
+/* 输入框待发附件卡片 */
+.attachment-preview { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 6px; }
+.attachment-card { display: flex; align-items: center; gap: 9px; width: 228px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); padding: 7px 9px; cursor: default; }
+.attachment-card[data-state="error"] { border-color: var(--danger); }
+.attachment-card[data-state="done"] { border-color: var(--accent); }
+.attachment-thumb { flex: none; width: 42px; height: 42px; border-radius: 7px; overflow: hidden; background: var(--soft); display: flex; align-items: center; justify-content: center; }
+.attachment-thumb img { display: block; max-width: 100%; max-height: 100%; object-fit: cover; }
+.attachment-card-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.attachment-card-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; }
+.attachment-card-state { color: var(--muted); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-card[data-state="error"] .attachment-card-state { color: var(--danger); }
+.attachment-remove { flex: none; width: 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 1.05rem; border-radius: 6px; }
+.attachment-remove:hover { background: var(--soft); color: var(--danger); }
 .composer { position: relative; border-top: 1px solid var(--line); padding: 0 20px max(12px, env(safe-area-inset-bottom)); background: var(--paper); }
 .composer-inner { max-width: var(--reading); margin: 0 auto; position: relative; }
 .status { min-height: 1.6em; margin: 4px 0; color: var(--muted); font-size: .78rem; line-height: 1.6; overflow-wrap: anywhere; }

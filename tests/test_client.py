@@ -59,8 +59,13 @@ class ConfigTests(unittest.TestCase):
     def test_payload_keeps_text_and_id(self):
         self.assertEqual(send_payload({'content': '\tfoo\n', 'conversation_id': '9007199254740993'}, '12'),
                          dict(content='\tfoo\n', conversation_id=9007199254740993, attachment_ids=[], model_id='12'))
+        self.assertEqual(send_payload({'content': '看这张图', 'attachment_ids': ['2955', 2956]}, '12'),
+                         dict(content='看这张图', conversation_id=None, attachment_ids=['2955', '2956'], model_id='12'))
+        self.assertEqual(send_payload({'content': '   ', 'attachment_ids': ['2955']}, '12'),
+                         dict(content='   ', conversation_id=None, attachment_ids=['2955'], model_id='12'))
         for bad in ({'content': '  '}, {'content': 'x', 'conversation_id': False},
-                    {'content': 'x', 'attachment_ids': ['1']}, {'regenerate_message_id': None}):
+                    {'content': 'x', 'attachment_ids': ['bad']}, {'content': 'x', 'attachment_ids': [1] * 11},
+                    {'regenerate_message_id': None}):
             with self.assertRaises(ApiError):
                 send_payload(bad, '12')
 

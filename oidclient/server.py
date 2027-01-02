@@ -14,6 +14,9 @@ from .upstream import ApiError, describe
 
 MAX_REQUEST = 1024 * 1024
 MAX_MESSAGE = 100000
+MAX_CHUNK = 2 * 1024 * 1024
+MAX_ATTACHMENTS = 10
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 MARKER = "X-OI-Client"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; "
@@ -25,6 +28,11 @@ DETAIL = re.compile(r"/api/conversations/([0-9]{1,24})\Z")
 DELETE = re.compile(r"/api/conversations/([0-9]{1,24})/delete\Z")
 STREAM = re.compile(r"/api/stream/([0-9]{1,24})\Z")
 CANCEL = re.compile(r"/api/cancel/([0-9]{1,24})\Z")
+ATTACHMENT = re.compile(r"/api/attachments/([0-9]{1,24})\Z")
+ATTACHMENT_INIT = re.compile(r"/api/attachments/init\Z")
+ATTACHMENT_COMPLETE = re.compile(r"/api/attachments/uploads/([A-Za-z0-9_-]{1,64})/complete\Z")
+ATTACHMENT_CANCEL = re.compile(r"/api/attachments/uploads/([A-Za-z0-9_-]{1,64})\Z")
+ATTACHMENT_CHUNK = re.compile(r"/api/attachments/uploads/([A-Za-z0-9_-]{1,64})/chunks/([0-9]{1,8})\Z")
 
 
 def model_id(value):
@@ -41,6 +49,19 @@ def numeric_id(value, nullable=False):
     return int(value)
 
 
+def attachment_ids(value):
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_ATTACHMENTS:
+        raise ApiError(400, "附件数量不正确。")
+    result = []
+    for item in value:
+        if type(item) not in {str, int} or not ID.fullmatch(str(item)):
+            raise ApiError(400, "附件 ID 格式不正确。")
+        result.append(str(item))
+    return result
+
+
 def send_payload(body, fallback):
     data = {"model_id": model_id(body.get("model_id", fallback))}
     if "regenerate_message_id" in body:
@@ -50,16 +71,17 @@ def send_payload(body, fallback):
     else:
         if set(body) - {"content", "conversation_id", "model_id", "attachment_ids"}:
             raise ApiError(400, "发送请求包含不支持的字段。")
-        if body.get("attachment_ids", []) != []:
-            raise ApiError(400, "当前版本不支持发送附件。")
+        ids = attachment_ids(body.get("attachment_ids", []))
         text = body.get("content")
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_MESSAGE:
+        if not isinstance(text, str) or len(text) > MAX_MESSAGE:
+            raise ApiError(400, "消息包含无效字符或超过长度限制。")
+        if not text.strip() and not ids:
             raise ApiError(400, "消息不能为空，且最多允许 100000 个字符。")
         try:
             text.encode("utf-8")
         except UnicodeError:
             raise ApiError(400, "消息包含无效字符。") from None
-        data.update(content=text, attachment_ids=[],
+        data.update(content=text, attachment_ids=ids,
                     conversation_id=numeric_id(body.get("conversation_id"), nullable=True))
     return data
 
@@ -99,6 +121,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
     def _dispatch(self, method):
         try:
             host = self.headers.get("Host", "").lower()
@@ -110,7 +138,11 @@ class Handler(BaseHTTPRequestHandler):
             path = target.path
             if path.startswith("/api/"):
                 origin = self.headers.get("Origin")
-                if (self.headers.get(MARKER) != "1"
+                # 图片由浏览器 <img> 直接加载，无法携带自定义标记头；放行图片代理 GET，
+                # 仍保留 Host、Origin 与 Sec-Fetch-Site 同源校验。
+                public_image = method == "GET" and bool(ATTACHMENT.fullmatch(path))
+                marker_ok = self.headers.get(MARKER) == "1"
+                if ((not marker_ok and not public_image)
                         or (origin is not None and origin.lower() != "http://" + host)
                         or self.headers.get("Sec-Fetch-Site") not in {None, "same-origin"}):
                     raise ApiError(403, "只接受来自客户端界面的同源请求。")
@@ -218,6 +250,14 @@ class Handler(BaseHTTPRequestHandler):
             match = STREAM.fullmatch(path)
             if match:
                 return self._stream(upstream, match[1], cookie)
+            match = ATTACHMENT.fullmatch(path)
+            if match:
+                self._attachments_allowed()
+                data, ctype = upstream.attachment_bytes(cookie, match[1])
+                self._headers(200, ctype, len(data), cache="private, max-age=3600")
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+                return
         if method == "POST":
             if path == "/api/config":
                 return self._configure(store, upstream, cfg, self._body())
@@ -230,7 +270,59 @@ class Handler(BaseHTTPRequestHandler):
             match = CANCEL.fullmatch(path)
             if match:
                 return self._json(*upstream.request("POST", "/messages/" + match[1] + "/cancel", cookie))
+            match = ATTACHMENT_INIT.fullmatch(path)
+            if match:
+                self._attachments_allowed()
+                return self._json(*upstream.attachment_init(cookie, self._init_body()))
+            match = ATTACHMENT_COMPLETE.fullmatch(path)
+            if match:
+                self._attachments_allowed()
+                return self._json(*upstream.attachment_complete(cookie, match[1]))
+        if method == "PUT":
+            match = ATTACHMENT_CHUNK.fullmatch(path)
+            if match:
+                self._attachments_allowed()
+                raw = self._raw_body(MAX_CHUNK)
+                return self._json(*upstream.attachment_chunk(cookie, match[1], match[2], raw,
+                                                            self.headers.get_content_type()))
+        if method == "DELETE":
+            match = ATTACHMENT_CANCEL.fullmatch(path)
+            if match:
+                self._attachments_allowed()
+                return self._json(*upstream.attachment_cancel(cookie, match[1]))
         raise ApiError(404, "接口不存在。")
+
+    def _attachments_allowed(self):
+        if self.server.demo:
+            raise ApiError(400, "离线演示模式不支持附件。")
+
+    def _init_body(self):
+        body = self._body()
+        name = body.get("name")
+        size = body.get("size")
+        sha256 = body.get("sha256")
+        if not isinstance(name, str) or not name.strip() or len(name) > 255:
+            raise ApiError(400, "附件文件名不正确。")
+        if not isinstance(size, int) or size <= 0 or size > MAX_ATTACHMENT_BYTES:
+            raise ApiError(400, "附件大小超出限制。")
+        if not isinstance(sha256, str) or len(sha256) > 128:
+            raise ApiError(400, "附件指纹不正确。")
+        return {"name": name.strip(), "size": size, "sha256": sha256}
+
+    def _raw_body(self, max_size):
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+            raise ApiError(400, "请求长度无效。")
+        length = int(lengths[0])
+        if length > max_size:
+            raise ApiError(413, "附件分片过大。")
+        try:
+            raw = self.rfile.read(length)
+        except TimeoutError:
+            raise ApiError(408, "读取请求超时。") from None
+        if len(raw) != length:
+            raise ApiError(400, "请求正文不完整。")
+        return raw
 
     def _configure(self, store, upstream, cfg, body):
         if not body or set(body) - {"model", "cookie", "disconnect"}:

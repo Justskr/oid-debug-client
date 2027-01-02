@@ -56,14 +56,18 @@ class Upstream:
         self.opener = opener if opener is not None else urllib.request.build_opener(NoRedirect())
 
     @contextmanager
-    def _open(self, method, path, cookie, body=None, accept="application/json", timeout=30):
+    def _open(self, method, path, cookie, body=None, raw=None, raw_type=None,
+              accept="application/json", timeout=30):
         if not cookie:
             raise ApiError(401, "尚未配置上游会话。")
         # cookie 由配置边界校验，访问验证凭证不会到达传输层。
         headers = {"User-Agent": "OIDebugLocal/" + VERSION, "Accept": accept,
                    "Accept-Encoding": "identity", "Referer": BASE + "/chat", "Cookie": cookie}
         data = None
-        if body is not None:
+        if raw is not None:
+            headers["Content-Type"] = raw_type or "application/octet-stream"
+            data = raw
+        elif body is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body, ensure_ascii=True).encode("utf-8")
         req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
@@ -101,26 +105,66 @@ class Upstream:
         except (OSError, EOFError, UnicodeError, zlib.error, http.client.HTTPException):
             raise ApiError(502, describe(502)) from None
 
+    def _read_json(self, resp):
+        text = self._read(resp)
+        if not text:
+            return {"code": 200}
+        if "text/html" in resp.headers.get("Content-Type", "").lower() or text.lstrip().startswith("<"):
+            raise ApiError(401, "上游返回网页而非 API 数据，请在原站确认登录与访问状态。")
+        try:
+            result = json.loads(text, parse_constant=_invalid_constant, parse_float=_finite_float)
+            if isinstance(result, dict):
+                result = public_ids(result)
+        except (ValueError, RecursionError):
+            raise ApiError(502, "上游未返回有效 JSON。") from None
+        if not isinstance(result, dict):
+            raise ApiError(502, "上游 JSON 结构与预期不符。")
+        return result
+
     def request(self, method, path, cookie, body=None):
         with self._open(method, API + path, cookie, body) as resp:
             status = resp.getcode()
             if status >= 400:
                 # 不把上游 HTML、请求细节或会话凭证回显给本地 UI。
                 raise ApiError(status, describe(status))
-            text = self._read(resp)
-            if not text and status == 204:
-                return 200, {"code": 200}
-            if "text/html" in resp.headers.get("Content-Type", "").lower() or text.lstrip().startswith("<"):
-                raise ApiError(401, "上游返回网页而非 API 数据，请在原站确认登录与访问状态。")
-            try:
-                result = json.loads(text, parse_constant=_invalid_constant, parse_float=_finite_float)
-                if isinstance(result, dict):
-                    result = public_ids(result)
-            except (ValueError, RecursionError):
-                raise ApiError(502, "上游未返回有效 JSON。") from None
-            if not isinstance(result, dict):
-                raise ApiError(502, "上游 JSON 结构与预期不符。")
-            return status, result
+            return status, self._read_json(resp)
+
+    # —— 附件分片上传与图片代理（路径与上游前端保持一致）——
+
+    def attachment_init(self, cookie, payload):
+        return self.request("POST", "/attachments/init", cookie, payload)
+
+    def attachment_chunk(self, cookie, upload_id, index, data, mime):
+        with self._open("PUT", API + f"/attachments/uploads/{upload_id}/chunks/{index}", cookie,
+                        raw=data, raw_type=mime or "application/octet-stream", timeout=60) as resp:
+            status = resp.getcode()
+            if status >= 400:
+                raise ApiError(status, describe(status))
+            return status, self._read_json(resp)
+
+    def attachment_complete(self, cookie, upload_id):
+        return self.request("POST", f"/attachments/uploads/{upload_id}/complete", cookie)
+
+    def attachment_cancel(self, cookie, upload_id):
+        with self._open("DELETE", API + f"/attachments/uploads/{upload_id}", cookie) as resp:
+            status = resp.getcode()
+            if status >= 400:
+                raise ApiError(status, describe(status))
+            return status, {"code": 200}
+
+    def attachment_bytes(self, cookie, attachment_id):
+        with self._open("GET", API + f"/attachments/{attachment_id}", cookie,
+                        accept="image/*,*/*", timeout=30) as resp:
+            status = resp.getcode()
+            if status >= 400:
+                raise ApiError(status, describe(status))
+            raw = resp.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                raise ApiError(502, "上游附件超过本地大小限制。")
+            ctype = resp.headers.get("Content-Type", "application/octet-stream").strip()
+            if not ctype or "text/html" in ctype.lower():
+                raise ApiError(502, "上游附件响应格式不受支持。")
+            return raw, ctype
 
     def conversations(self, cookie):
         with self._open("GET", "/chat", cookie, accept="text/html") as resp:

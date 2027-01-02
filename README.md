@@ -8,6 +8,7 @@
 - **流式对话**：通过 SSE 接收上游回复，生成过程中可停止、重试（仅支持对话末尾的助手回复重新生成）。
 - **Markdown 渲染**：本地 markdown-it 解析，代码块按语言高亮，行内 / 块级数学公式由本地 KaTeX 渲染。
 - **推理过程展示**：解析上游推理与工具调用记录，拆分为概要、正文与可折叠的工具节点，参数与执行输出分区展示。
+- **图片附件**：支持直接粘贴、拖拽或点击「图片」选择图片；本地按上游协议分片转发，待发附件以卡片预览、可单个移除；历史消息中的图片附件显示缩略图，导出 Markdown 时保留附件链接。
 - **导出**：将当前已加载对话导出为 Markdown 文件。
 - **草稿与偏好**：草稿可选择跨刷新保存；支持浅色 / 深色 / 跟随系统外观。
 - **离线演示**：`--demo` 模式使用内置模拟数据，不访问上游、不消耗额度、不读取真实配置。
@@ -76,11 +77,18 @@ python client.py --demo --open
 | GET | `/api/quota` | 额度 / 订阅信息 |
 | GET | `/api/conversations` | 历史会话列表 |
 | GET | `/api/conversations/{id}` | 会话详情与消息 |
-| POST | `/api/send` | 发送新消息 |
+| POST | `/api/send` | 发送新消息（携带 `attachment_ids`） |
+| GET | `/api/attachments/{id}` | 代理上游附件字节，供页面内图片缩略图加载 |
+| POST | `/api/attachments/init` | 提交文件指纹，命中秒传或返回分片参数 |
+| PUT | `/api/attachments/uploads/{uploadId}/chunks/{index}` | 上传单个原始分片 |
+| POST | `/api/attachments/uploads/{uploadId}/complete` | 合并分片，返回附件编号 |
+| DELETE | `/api/attachments/uploads/{uploadId}` | 取消未完成的上传 |
 | GET | `/api/stream/{id}` | SSE 流式接收回复 |
 | POST | `/api/cancel/{id}` | 停止生成 |
 | POST | `/api/conversations/{id}/delete` | 删除会话 |
 | GET/POST | `/api/config` | 读取 / 保存本地配置 |
+
+附件限制：单条消息最多 10 个附件，单文件不超过 20MB；分片大小由上游 `init` 返回的 `chunk_size` 决定，本地单分片上限 2MB。
 
 本地服务仅绑定 `127.0.0.1`，同源校验只面向本机浏览器页面，不构成对本机其他进程的身份验证。
 

@@ -48,17 +48,20 @@
         <div class="composer-inner">
           <button type="button" class="button latest" id="jump" hidden>↓ 回到底部</button>
           <p id="status" class="status" role="status" aria-live="polite">正在启动本地工作台…</p>
+          <div class="attachment-preview" id="attachment-preview" hidden></div>
           <form class="compose-form" id="composer-form">
             <label class="sr-only" for="prompt">输入消息</label>
-            <textarea id="prompt" rows="2" maxlength="100000" placeholder="输入问题或粘贴代码…" aria-describedby="compose-help"></textarea>
+            <textarea id="prompt" rows="2" maxlength="100000" placeholder="输入问题、粘贴代码或图片…" aria-describedby="compose-help"></textarea>
             <div class="compose-bottom">
-              <span id="compose-help" class="muted">Enter 发送 · Shift + Enter 换行</span>
+              <span id="compose-help" class="muted">Enter 发送 · Shift + Enter 换行 · 可粘贴图片</span>
               <div class="compose-actions">
+                <button type="button" id="attach" class="button" title="添加图片">图片</button>
                 <button type="button" id="stop" class="button danger" hidden>停止生成</button>
                 <button type="submit" id="send" class="button primary" disabled>发送 <span aria-hidden="true">↗</span></button>
               </div>
             </div>
           </form>
+          <input type="file" id="file-input" accept="image/*" multiple hidden>
           <noscript>此客户端需要启用 JavaScript。</noscript>
         </div>
       </div>

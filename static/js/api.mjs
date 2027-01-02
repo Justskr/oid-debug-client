@@ -36,6 +36,16 @@ export async function api(path, options = {}) {
   return readData(await connect(path, options));
 }
 
+// 分片上传：正文为原始 Blob/ArrayBuffer，不走 JSON 编码。
+export async function apiRaw(path, options = {}) {
+  const response = await fetch(path, {
+    method: options.method || 'POST', signal: options.signal, redirect: 'error', cache: 'no-store',
+    headers: { 'X-OI-Client': '1', ...(options.contentType ? { 'Content-Type': options.contentType } : {}) },
+    body: options.body,
+  });
+  return readData(response);
+}
+
 const MAX_FRAME = 4 * 1024 * 1024;
 
 // 可接受任意网络分块，支持 LF、CRLF、CR、多行 data、注释、命名事件。

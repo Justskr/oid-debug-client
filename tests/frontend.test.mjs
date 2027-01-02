@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SSEParser, api, id, stream } from '../static/js/api.mjs';
-import { imageURLs, normalizeMessage, parseReasoningParts, prettyArguments, webURL } from '../static/js/render.mjs';
+import { imageURLs, normalizeAttachments, normalizeMessage, parseReasoningParts, prettyArguments, webURL } from '../static/js/render.mjs';
 import { Preferences } from '../static/js/preferences.mjs';
 
 const frame = (event, data) => ({ event, data });
@@ -51,6 +51,13 @@ test('ID 无损载入，图片仅作为外链，消息字段保守降级', () =>
   assert.equal(webURL('https://name:secret@example.invalid/x'), null);
   assert.deepEqual(imageURLs([{ url: '/img.png' }, '/img.png', 'http://example.invalid/x']), ['https://oi-debug.mywwzh.top/img.png']);
   assert.equal(normalizeMessage({ role: 'assistant', id: '9', content: {}, reasoning: false }).content, '');
+  const withAttachments = normalizeMessage({ role: 'user', id: '9', content: '图',
+    attachments: [{ id: '2955', kind: 'image', name: 'a.png', mime_type: 'image/png', size_bytes: 1234, url: '/api/chat/attachments/2955' }] });
+  assert.equal(withAttachments.attachments.length, 1);
+  assert.equal(withAttachments.attachments[0].id, '2955');
+  assert.equal(withAttachments.attachments[0].url, '/api/attachments/2955');
+  assert.equal(withAttachments.attachments[0].name, 'a.png');
+  assert.deepEqual(normalizeAttachments([{ id: 'x' }, { id: '2956' }]).map(a => a.id), ['2956']);
 });
 
 test('推理摘要拆分为概要、正文与工具调用，并解码二次编码参数和输出', () => {
